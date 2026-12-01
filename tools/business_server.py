@@ -3,27 +3,25 @@
 """业务文件模板：整个文件只有 handle() 和 ticker() 需要你改。
 
 启动（在 tools 目录或项目根目录都行，只要路径指向本文件）：
-    python tools/business_server.py --port 9000 --token change-me
+    python tools/business_server.py --port 9000
 
-参数与服务端完全一致：--host / --port / --token / --keepalive / --tick /
+参数与服务端完全一致：--host / --port / --keepalive / --tick /
 --split / --quiet / --no-console / --debug / --log-file / --no-log-file。
 控制台命令不变：list | push <power> [tick] [name] | kick <name> | quit。
 
-框架（tcp_test_server.py）负责：定长 256 字节帧、AES-GCM 加解密与填充、
-粘包/拆包、时间戳与 requestid 重放校验、心跳、空闲断开、日志、requestid
-回填。你只负责：给定一条 request，返回 response 的 (power, tick)。
+框架（tcp_test_server.py）负责：定长 64 字节明文帧、换行填充、
+粘包/拆包、心跳、空闲断开、日志。你只负责：给定一条 request，
+返回 response 的 (power, tick)。
 
 handle() 约定
     入参
         request.type       "request"
         request.name       方块配置里的 name
         request.power      请求的红石强度 0..15
-        request.requestid  本次请求 id（框架自动回填到 response）
-        request.timestamp  客户端 Unix 秒（框架已校验 ±10 秒）
         ctx                连接上下文，见下
     返回
         (power, tick)      power 0..15，tick 保持的游戏刻数
-        None               本次不回复（不计数、不发送）
+        None               本次不回复（不发送）
     抛异常                 框架记一条 business error，连接继续存活
 
 按 name 找连接
@@ -79,8 +77,9 @@ def handle(request: proto.Message, ctx: BusinessContext) -> Optional[tuple[int, 
     # with ctx.server.business_lock:
     #     ctx.server.business_state["power"] = request.power
     #     ctx.server.business_state["last_name"] = request.name
-
-    # return request.power, ctx.server.default_tick
+   
+    # time.sleep(1)  # 模拟耗时任务，别卡住 reader 线程
+    return request.power, ctx.server.default_tick
 
 
 def ticker(server: TcpTestServer) -> None:
@@ -88,8 +87,9 @@ def ticker(server: TcpTestServer) -> None:
 
     线程必须 daemon 且用 stop_event 等待，才能随 Ctrl+C 干净退出。
     """
-    while not server.stop_event.wait(10):
+    while not server.stop_event.wait(5):
         loopconnection = server.connection("loop")
+        print(f"loop connection: {loopconnection}")
         if loopconnection:
             print("loop is send")
             loopconnection.push(15, 40)

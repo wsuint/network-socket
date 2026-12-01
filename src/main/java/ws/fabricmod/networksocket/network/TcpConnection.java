@@ -4,8 +4,6 @@ import ws.fabricmod.networksocket.NetworkSocket;
 import ws.fabricmod.networksocket.protocol.FrameCodec;
 import ws.fabricmod.networksocket.protocol.ProtocolConstants;
 import ws.fabricmod.networksocket.protocol.ProtocolException;
-import ws.fabricmod.networksocket.protocol.ReplayGuard;
-import ws.fabricmod.networksocket.protocol.RequestIds;
 import ws.fabricmod.networksocket.protocol.WireMessage;
 
 import java.io.EOFException;
@@ -23,8 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * One TCP connection owned by the Minecraft side (the protocol client).
  *
  * <p>The connection uses exactly one daemon thread for connecting, one for reading fixed
- * 256-byte frames and one for writing them. Minecraft state is never touched from these
- * threads; the listener callbacks are forwarded to the server thread by the manager.</p>
+ * 64-byte plaintext frames and one for writing them. Minecraft state is never touched from
+ * these threads; the listener callbacks are forwarded to the server thread by the manager.</p>
  */
 public final class TcpConnection {
     public interface Listener {
@@ -43,7 +41,6 @@ public final class TcpConnection {
         CONNECT_FAILED,
         IO_ERROR,
         HEARTBEAT_TIMEOUT,
-        REPLAY_ABUSE,
         SEND_FAILED
     }
 
@@ -53,9 +50,7 @@ public final class TcpConnection {
     private final String name;
     private final ConnectionSettings settings;
     private final Listener listener;
-    private final byte[] key;
     private final Socket socket = new Socket();
-    private final ReplayGuard replayGuard = new ReplayGuard();
     private final BlockingQueue<byte[]> outbound = new LinkedBlockingQueue<>(MAX_OUTBOUND_FRAMES);
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean disconnectReported = new AtomicBoolean();
@@ -67,17 +62,13 @@ public final class TcpConnection {
     private volatile Thread readerThread;
     private volatile Thread writerThread;
 
-    private volatile String pendingKeepaliveId;
     private volatile long pendingKeepaliveAtMillis;
     private volatile long lastKeepaliveSentMillis;
-    private volatile long nextReplayResetMillis;
-    private volatile long lastSuccessfulMessageMillis;
 
     public TcpConnection(String name, ConnectionSettings settings, Listener listener) {
         this.name = name;
         this.settings = settings;
         this.listener = listener;
-        this.key = FrameCodec.keyFromToken(settings.token());
     }
 
     public String name() {
@@ -108,10 +99,7 @@ public final class TcpConnection {
             input = socket.getInputStream();
             output = socket.getOutputStream();
 
-            long now = System.currentTimeMillis();
-            lastKeepaliveSentMillis = now;
-            nextReplayResetMillis = now + ProtocolConstants.REPLAY_WINDOW_SECONDS * 1000L;
-            lastSuccessfulMessageMillis = now;
+            lastKeepaliveSentMillis = System.currentTimeMillis();
             connected = true;
 
             writerThread = new Thread(this::writeLoop, threadName("writer"));
@@ -188,7 +176,7 @@ public final class TcpConnection {
     private void handleFrame(byte[] frame) {
         String plaintext;
         try {
-            plaintext = FrameCodec.decrypt(frame, key);
+            plaintext = FrameCodec.decode(frame);
         } catch (ProtocolException e) {
             NetworkSocket.LOGGER.debug("[tcp:{}] dropped frame: {}", name, e.getMessage());
             return;
@@ -202,88 +190,56 @@ public final class TcpConnection {
             return;
         }
 
-        long nowSeconds = RequestIds.nowSeconds();
-        if (Math.abs(nowSeconds - message.timestamp()) > ProtocolConstants.MAX_CLOCK_SKEW_SECONDS) {
-            abortOnReplayLimit(replayGuard.increment(message.requestId()));
-            return;
-        }
-        if (replayGuard.contains(message.requestId())) {
-            abortOnReplayLimit(replayGuard.increment(message.requestId()));
-            return;
-        }
-
         switch (message.type()) {
             case RESPONSE -> {
                 if (!isConnected()) {
                     return;
                 }
                 listener.onResponse(this, message.power(), message.tick());
-                int count = replayGuard.recordSuccess(message.requestId());
-                lastSuccessfulMessageMillis = System.currentTimeMillis();
-                abortOnReplayLimit(count);
             }
             case KEEPALIVE_OK -> {
-                String pending = pendingKeepaliveId;
-                if (pending == null || !pending.equals(message.requestId())) {
-                    NetworkSocket.LOGGER.debug("[tcp:{}] keepaliveok requestid does not match the pending heartbeat", name);
+                if (pendingKeepaliveAtMillis == 0L) {
+                    NetworkSocket.LOGGER.debug("[tcp:{}] keepaliveok received with no pending heartbeat", name);
                     return;
                 }
-                pendingKeepaliveId = null;
                 pendingKeepaliveAtMillis = 0L;
                 listener.onKeepaliveOk(this);
-                int count = replayGuard.recordSuccess(message.requestId());
-                lastSuccessfulMessageMillis = System.currentTimeMillis();
-                abortOnReplayLimit(count);
             }
             default -> NetworkSocket.LOGGER.debug("[tcp:{}] ignored inbound message type {}",
                     name, message.type());
         }
     }
 
-    private void abortOnReplayLimit(int count) {
-        if (count > ProtocolConstants.REPLAY_COUNT_LIMIT) {
-            NetworkSocket.LOGGER.warn("[tcp:{}] requestid count reached {}, closing connection", name, count);
-            closeWith(DisconnectReason.REPLAY_ABUSE);
-        }
-    }
-
     /**
-     * Called roughly every 250 ms by the manager. Handles the 30-second replay-table reset,
-     * keepalive emission, and the keepalive response timeout.
+     * Called roughly every 250 ms by the manager. Handles keepalive emission and the
+     * keepalive response timeout.
      */
     public void maintain(long nowMillis) {
         if (!isConnected()) {
             return;
         }
 
-        if (nowMillis >= nextReplayResetMillis) {
-            replayGuard.reset();
-            nextReplayResetMillis = nowMillis + ProtocolConstants.REPLAY_WINDOW_SECONDS * 1000L;
-        }
-
         if (nowMillis - lastKeepaliveSentMillis >= settings.keepaliveSeconds() * 1000L) {
             sendKeepalive();
         }
 
-        String pending = pendingKeepaliveId;
-        if (pending != null && nowMillis - pendingKeepaliveAtMillis > settings.timeoutSeconds() * 1000L) {
+        long pending = pendingKeepaliveAtMillis;
+        if (pending != 0L && nowMillis - pending > settings.timeoutSeconds() * 1000L) {
             NetworkSocket.LOGGER.warn("[tcp:{}] keepaliveok timeout", name);
             closeWith(DisconnectReason.HEARTBEAT_TIMEOUT);
         }
     }
 
-    /** Sends one request with a fresh requestid/timestamp. Never blocks on I/O. */
+    /** Sends one request. Never blocks on I/O. */
     public void sendRequest(int power) {
         if (!isConnected()) {
             return;
         }
         try {
-            String requestId = RequestIds.newRequestId();
-            long timestamp = RequestIds.nowSeconds();
-            String text = WireMessage.request(name, power, requestId, timestamp).encode();
-            byte[] frame = FrameCodec.encrypt(text, key);
-            NetworkSocket.LOGGER.info("[tcp:{}] request queued: power={} requestid={} frame={} bytes",
-                    name, power, requestId, frame.length);
+            String text = WireMessage.request(name, power).encode();
+            byte[] frame = FrameCodec.encode(text);
+            NetworkSocket.LOGGER.info("[tcp:{}] request queued: power={} frame={} bytes",
+                    name, power, frame.length);
             enqueue(frame);
         } catch (ProtocolException | IllegalArgumentException e) {
             NetworkSocket.LOGGER.warn("[tcp:{}] request was not sent: {}", name, e.getMessage());
@@ -296,16 +252,11 @@ public final class TcpConnection {
         }
         lastKeepaliveSentMillis = System.currentTimeMillis();
         try {
-            String requestId = RequestIds.newRequestId();
-            long timestamp = RequestIds.nowSeconds();
-            String text = WireMessage.keepalive(name, requestId, timestamp).encode();
-            byte[] frame = FrameCodec.encrypt(text, key);
-            // Record the pending id before handing the frame to the writer thread, otherwise a
-            // very fast keepaliveok could arrive before pendingKeepaliveId is visible.
-            pendingKeepaliveId = requestId;
+            String text = WireMessage.keepalive(name).encode();
+            byte[] frame = FrameCodec.encode(text);
+            // Record the pending heartbeat before handing the frame to the writer thread.
             pendingKeepaliveAtMillis = lastKeepaliveSentMillis;
             if (!enqueue(frame)) {
-                pendingKeepaliveId = null;
                 pendingKeepaliveAtMillis = 0L;
             }
         } catch (ProtocolException | IllegalArgumentException e) {
@@ -351,7 +302,6 @@ public final class TcpConnection {
             // Nothing useful to do.
         }
         outbound.clear();
-        replayGuard.reset();
         interrupt(connectorThread);
         interrupt(readerThread);
         interrupt(writerThread);
@@ -365,9 +315,5 @@ public final class TcpConnection {
 
     private String threadName(String suffix) {
         return "tcp-interface-" + name + "-" + suffix;
-    }
-
-    public long lastSuccessfulMessageMillis() {
-        return lastSuccessfulMessageMillis;
     }
 }

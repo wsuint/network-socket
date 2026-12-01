@@ -10,10 +10,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Server -> client: full UI1 + UI2 snapshot. Sent only to the requesting player because it
- * contains the token.
+ * Server -> client: full UI1 + UI2 snapshot.
  */
-public record ConfigDataS2C(String address, int port, String token,
+public record ConfigDataS2C(String address, int port,
                             int maxConnectCount, int keepaliveTime, int timeout,
                             List<ConnectionEntryView> entries) implements CustomPacketPayload {
     public static final Type<ConfigDataS2C> TYPE = new Type<>(NetworkSocket.id("config_data"));
@@ -21,7 +20,6 @@ public record ConfigDataS2C(String address, int port, String token,
             StreamCodec.composite(
                     ByteBufCodecs.stringUtf8(255), ConfigDataS2C::address,
                     ByteBufCodecs.VAR_INT, ConfigDataS2C::port,
-                    ByteBufCodecs.stringUtf8(256), ConfigDataS2C::token,
                     ByteBufCodecs.VAR_INT, ConfigDataS2C::maxConnectCount,
                     ByteBufCodecs.VAR_INT, ConfigDataS2C::keepaliveTime,
                     ByteBufCodecs.VAR_INT, ConfigDataS2C::timeout,

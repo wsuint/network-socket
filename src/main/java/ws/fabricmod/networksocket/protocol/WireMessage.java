@@ -3,19 +3,19 @@ package ws.fabricmod.networksocket.protocol;
 import java.util.Objects;
 
 /**
- * One application-layer message carried in exactly one 256-byte encrypted frame.
+ * One application-layer message carried in exactly one 64-byte plaintext frame.
  *
  * <pre>
- * request     : type=request,name=xxxx,power=数字,requestid=xxxx,timestamp=数字
- * response    : type=response,power=数字,tick=数字,requestid=xxxx,timestamp=数字
- * keepalive   : type=keepalive,name=name,requestid=xxxx,timestamp=数字
- * keepaliveok : type=keepaliveok,requestid=xxxx,timestamp=数字
+ * request     : type=request,name=xxxx,power=数字
+ * response    : type=response,power=数字,tick=数字
+ * keepalive   : type=keepalive,name=xxxx
+ * keepaliveok : type=keepaliveok
  * </pre>
  *
  * <p>In this implementation {@code tick} is the number of game ticks for which the
  * client should hold the received redstone power (server-defined hold duration).</p>
  */
-public record WireMessage(Type type, String name, int power, int tick, String requestId, long timestamp) {
+public record WireMessage(Type type, String name, int power, int tick) {
 
     public enum Type {
         REQUEST("request"),
@@ -45,46 +45,35 @@ public record WireMessage(Type type, String name, int power, int tick, String re
 
     public WireMessage {
         Objects.requireNonNull(type, "type");
-        Objects.requireNonNull(requestId, "requestId");
-        if (!RequestIds.isValid(requestId)) {
-            throw new IllegalArgumentException("requestid is missing or contains illegal characters");
-        }
-        if (timestamp <= 0L) {
-            throw new IllegalArgumentException("timestamp must be a positive Unix time");
-        }
     }
 
-    public static WireMessage request(String name, int power, String requestId, long timestamp) {
+    public static WireMessage request(String name, int power) {
         validateName(name);
         validatePower(power);
-        return new WireMessage(Type.REQUEST, name, power, 0, requestId, timestamp);
+        return new WireMessage(Type.REQUEST, name, power, 0);
     }
 
-    public static WireMessage response(int power, int tick, String requestId, long timestamp) {
+    public static WireMessage response(int power, int tick) {
         validatePower(power);
         validateTick(tick);
-        return new WireMessage(Type.RESPONSE, null, power, tick, requestId, timestamp);
+        return new WireMessage(Type.RESPONSE, null, power, tick);
     }
 
-    public static WireMessage keepalive(String name, String requestId, long timestamp) {
+    public static WireMessage keepalive(String name) {
         validateName(name);
-        return new WireMessage(Type.KEEPALIVE, name, 0, 0, requestId, timestamp);
+        return new WireMessage(Type.KEEPALIVE, name, 0, 0);
     }
 
-    public static WireMessage keepaliveOk(String requestId, long timestamp) {
-        return new WireMessage(Type.KEEPALIVE_OK, null, 0, 0, requestId, timestamp);
+    public static WireMessage keepaliveOk() {
+        return new WireMessage(Type.KEEPALIVE_OK, null, 0, 0);
     }
 
     public String encode() {
         return switch (type) {
-            case REQUEST -> "type=request,name=" + name + ",power=" + power
-                    + ",requestid=" + requestId + ",timestamp=" + timestamp;
-            case RESPONSE -> "type=response,power=" + power + ",tick=" + tick
-                    + ",requestid=" + requestId + ",timestamp=" + timestamp;
-            case KEEPALIVE -> "type=keepalive,name=" + name
-                    + ",requestid=" + requestId + ",timestamp=" + timestamp;
-            case KEEPALIVE_OK -> "type=keepaliveok,requestid=" + requestId
-                    + ",timestamp=" + timestamp;
+            case REQUEST -> "type=request,name=" + name + ",power=" + power;
+            case RESPONSE -> "type=response,power=" + power + ",tick=" + tick;
+            case KEEPALIVE -> "type=keepalive,name=" + name;
+            case KEEPALIVE_OK -> "type=keepaliveok";
         };
     }
 
@@ -106,39 +95,27 @@ public record WireMessage(Type type, String name, int power, int tick, String re
         try {
             return switch (type) {
                 case REQUEST -> {
-                    requireFields(parts, 5, type);
+                    requireFields(parts, 3, type);
                     String name = field(parts[1], "name");
                     int power = parsePower(field(parts[2], "power"));
-                    String requestId = field(parts[3], "requestid");
-                    long timestamp = parseTimestamp(field(parts[4], "timestamp"));
                     validateName(name);
-                    validateRequestId(requestId);
-                    yield new WireMessage(type, name, power, 0, requestId, timestamp);
+                    yield new WireMessage(type, name, power, 0);
                 }
                 case RESPONSE -> {
-                    requireFields(parts, 5, type);
+                    requireFields(parts, 3, type);
                     int power = parsePower(field(parts[1], "power"));
                     int tick = parseTick(field(parts[2], "tick"));
-                    String requestId = field(parts[3], "requestid");
-                    long timestamp = parseTimestamp(field(parts[4], "timestamp"));
-                    validateRequestId(requestId);
-                    yield new WireMessage(type, null, power, tick, requestId, timestamp);
+                    yield new WireMessage(type, null, power, tick);
                 }
                 case KEEPALIVE -> {
-                    requireFields(parts, 4, type);
+                    requireFields(parts, 2, type);
                     String name = field(parts[1], "name");
-                    String requestId = field(parts[2], "requestid");
-                    long timestamp = parseTimestamp(field(parts[3], "timestamp"));
                     validateName(name);
-                    validateRequestId(requestId);
-                    yield new WireMessage(type, name, 0, 0, requestId, timestamp);
+                    yield new WireMessage(type, name, 0, 0);
                 }
                 case KEEPALIVE_OK -> {
-                    requireFields(parts, 3, type);
-                    String requestId = field(parts[1], "requestid");
-                    long timestamp = parseTimestamp(field(parts[2], "timestamp"));
-                    validateRequestId(requestId);
-                    yield new WireMessage(type, null, 0, 0, requestId, timestamp);
+                    requireFields(parts, 1, type);
+                    yield new WireMessage(type, null, 0, 0);
                 }
             };
         } catch (IllegalArgumentException e) {
@@ -179,12 +156,6 @@ public record WireMessage(Type type, String name, int power, int tick, String re
         }
     }
 
-    public static void validateRequestId(String requestId) {
-        if (!RequestIds.isValid(requestId)) {
-            throw new IllegalArgumentException("requestid is missing or contains illegal characters");
-        }
-    }
-
     public static void validatePower(int power) {
         if (power < 0 || power > 15) {
             throw new IllegalArgumentException("power must be between 0 and 15");
@@ -203,28 +174,6 @@ public record WireMessage(Type type, String name, int power, int tick, String re
 
     public static int parseTick(String value) {
         return parseBoundedInt(value, 0, Integer.MAX_VALUE, "tick");
-    }
-
-    public static long parseTimestamp(String value) {
-        if (value.isEmpty() || value.length() > 19) {
-            throw new IllegalArgumentException("invalid timestamp");
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c < '0' || c > '9') {
-                throw new IllegalArgumentException("invalid timestamp");
-            }
-        }
-        long parsed;
-        try {
-            parsed = Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("invalid timestamp", e);
-        }
-        if (parsed <= 0L) {
-            throw new IllegalArgumentException("invalid timestamp");
-        }
-        return parsed;
     }
 
     private static int parseBoundedInt(String value, int min, int max, String fieldName) {

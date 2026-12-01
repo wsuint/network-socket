@@ -7,9 +7,9 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import ws.fabricmod.networksocket.NetworkSocket;
 
 /**
- * Client -> server: save the six UI1 fields.
+ * Client -> server: save the five UI1 fields.
  */
-public record SaveConfigC2S(String address, int port, String token,
+public record SaveConfigC2S(String address, int port,
                            int maxConnectCount, int keepaliveTime, int timeout)
         implements CustomPacketPayload {
     public static final Type<SaveConfigC2S> TYPE = new Type<>(NetworkSocket.id("save_config"));
@@ -17,7 +17,6 @@ public record SaveConfigC2S(String address, int port, String token,
             StreamCodec.composite(
                     ByteBufCodecs.stringUtf8(255), SaveConfigC2S::address,
                     ByteBufCodecs.VAR_INT, SaveConfigC2S::port,
-                    ByteBufCodecs.stringUtf8(256), SaveConfigC2S::token,
                     ByteBufCodecs.VAR_INT, SaveConfigC2S::maxConnectCount,
                     ByteBufCodecs.VAR_INT, SaveConfigC2S::keepaliveTime,
                     ByteBufCodecs.VAR_INT, SaveConfigC2S::timeout,

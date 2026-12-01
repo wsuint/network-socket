@@ -2,7 +2,7 @@ package ws.fabricmod.networksocket;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -10,13 +10,11 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
@@ -45,8 +43,9 @@ public class NetworkSocket implements ModInitializer {
             ResourceKey.create(Registries.BLOCK, id("tcp_interface"));
     public static final ResourceKey<Item> TCP_INTERFACE_ITEM_KEY =
             ResourceKey.create(Registries.ITEM, id("tcp_interface"));
-    public static final ResourceKey<CreativeModeTab> CREATIVE_TAB_KEY =
-            ResourceKey.create(Registries.CREATIVE_MODE_TAB, id("main"));
+    public static final ResourceKey<CreativeModeTab> REDSTONE_BLOCKS_TAB_KEY =
+            ResourceKey.create(Registries.CREATIVE_MODE_TAB,
+                    Identifier.withDefaultNamespace("redstone_blocks"));
 
     public static final TcpInterfaceBlock TCP_INTERFACE_BLOCK = new TcpInterfaceBlock(
             BlockBehaviour.Properties.of()
@@ -68,13 +67,6 @@ public class NetworkSocket implements ModInitializer {
         Registry.register(BuiltInRegistries.BLOCK, TCP_INTERFACE_BLOCK_KEY, TCP_INTERFACE_BLOCK);
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, id("tcp_interface"), TCP_INTERFACE_BLOCK_ENTITY);
         Registry.register(BuiltInRegistries.ITEM, TCP_INTERFACE_ITEM_KEY, TCP_INTERFACE_ITEM);
-
-        CreativeModeTab tab = FabricCreativeModeTab.builder()
-                .title(Component.translatable("itemGroup.network-socket.main"))
-                .icon(() -> new ItemStack(TCP_INTERFACE_ITEM))
-                .displayItems((parameters, output) -> output.accept(TCP_INTERFACE_ITEM))
-                .build();
-        Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, CREATIVE_TAB_KEY, tab);
     }
 
     @Override
@@ -82,6 +74,10 @@ public class NetworkSocket implements ModInitializer {
         LOGGER.info("TCP interface loading");
 
         ModPayloads.register();
+
+        // Put the block in the vanilla Redstone Blocks tab instead of a custom tab.
+        CreativeModeTabEvents.modifyOutputEvent(REDSTONE_BLOCKS_TAB_KEY)
+                .register(output -> output.accept(TCP_INTERFACE_ITEM));
 
         ServerPlayNetworking.registerGlobalReceiver(RequestConfigC2S.TYPE, (payload, context) ->
                 context.server().execute(() -> ServerPayloadHandler.onRequestConfig(context.player())));

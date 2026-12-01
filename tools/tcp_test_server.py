@@ -5,26 +5,22 @@
 这个文件可以分成三层，阅读时建议按顺序看：
 
 1. 协议层（不要改）：tools/tcp_protocol.py
-   - AES-256-GCM 加解密
-   - 明文用换行补齐到 227 字节，再加密；整帧固定 256 字节
+   - 明文 UTF-8 用换行补齐到 64 字节；整帧固定 64 字节
    - 报文格式解析
-   - 每连接 requestid 计数表
+   - 没有加密、requestid、时间戳或重放防护，全部明文传输
 
 2. 连接框架（一般不用改）：本文件的 ClientConnection
    - 每个 TCP 客户端一个线程
-   - 处理粘包/拆包：按 256 字节定长帧读取
-   - 解密 -> 解析 -> 时间戳/重复校验 -> 分发
+   - 处理粘包/拆包：按 64 字节定长帧读取
+   - 解析 -> 分发
    - 心跳、空闲断开、发送响应
-   - 负责“先计数、再发送响应”的顺序
 
-3. 业务逻辑：不要写在这个文件里。新建一个只含 handle() 的业务文件
-   （模板见 tools/business_server.py），然后：
-       python tools/business_server.py --port 9000 --token change-me
+3. 业务逻辑：不要写在这个文件里。业务写在一个只含 handle() 的业务文件
+   （模板见 tools/business_server.py），启动入口也只有它：
+       python tools/business_server.py --port 9000
    框架会把每条 request 交给 handle()，并在同一个文件里启动控制台。
-   只想临时试一下，也可以直接改 ClientConnection.handle_request()。
 
-运行：
-    python tools/tcp_test_server.py --host 127.0.0.1 --port 9000 --token change-me
+本文件只是框架库，由 business_server.py 导入；不提供直接运行入口。
 
 控制台命令：
     list
@@ -34,11 +30,11 @@
 
 线程模型（重要）：
 - 主线程：接受连接、读控制台命令。
-- 每个客户端一个 reader 线程：读取/解密/校验/调用 handle_request/发送。
+- 每个客户端一个 reader 线程：读取/解析/调用业务回调/发送。
 - 发送时用 self._send_lock 串行化，因此其他线程也可以调用 push_response()。
-- handle_request() 运行在对应客户端的 reader 线程里：
+- 业务回调运行在对应客户端的 reader 线程里：
   - 不要做非常耗时的阻塞操作；
-  - 需要共享状态时自己加锁（见 handle_request 里的示例）。
+  - 需要共享状态时自己加锁。
 """
 
 from __future__ import annotations
@@ -59,7 +55,7 @@ import tcp_protocol as proto
 
 
 # 每次 recv 最多取多少字节。取大一点可以减少系统调用；
-# 真正的“一帧”仍然是 proto.FRAME_SIZE(256) 字节。
+# 真正的“一帧”仍然是 proto.FRAME_SIZE(64) 字节。
 RECV_CHUNK = 4096
 
 # 默认日志文件放在脚本旁边，方便用户直接查看。
@@ -179,7 +175,6 @@ class ClientConnection:
 
     每个连接独立维护：
         - 接收缓冲（处理粘包/拆包）
-        - requestid 计数表（30 秒重置）
         - 最近一次“成功业务”时间（服务端空闲断开用）
         - 发送锁（响应和主动下发可能来自不同线程）
     """
@@ -189,10 +184,6 @@ class ClientConnection:
         self.server = server
         self.sock = sock
         self.address = address
-        self.key = server.key           # SHA-256(token)，由 TcpTestServer 统一算好
-
-        # 本连接的 requestid -> 计数。只存在内存里，断开即丢弃。
-        self.replay = proto.ReplayGuard()
 
         # 最近一次 request/keepalive 里携带的 name。
         # 业务里可以按 name 区分不同红石设备；控制台 push 也按它过滤。
@@ -204,7 +195,6 @@ class ClientConnection:
         self.created_at = time.monotonic()
 
         # 最近一次“成功业务”的时间（不是收到任意字节的时间）。
-        # 被重放防护阻断的报文不会更新它，因此不能靠坏包“保活”。
         self.last_activity = time.monotonic()
 
         # TCP 是字节流，一次 recv 可能拿到半帧，也可能拿到多帧。
@@ -214,7 +204,7 @@ class ClientConnection:
         self._stop = threading.Event()
 
         # 同一连接的响应/主动下发都通过这个锁串行写入，避免两个线程的
-        # sendall 交叉导致 256 字节帧错位。
+        # sendall 交叉导致 64 字节帧错位。
         self._send_lock = threading.Lock()
 
         self._thread = threading.Thread(
@@ -253,9 +243,9 @@ class ClientConnection:
         """reader 线程主循环。
 
         关键点：
-        - socket 设置 0.5 秒超时，是为了能周期性检查空闲断开和计数表重置。
+        - socket 设置 0.5 秒超时，是为了能周期性检查空闲断开。
         - 超时不等于断开，继续循环。
-        - 每次把新收到的字节追加到 _buffer，然后只要 >=256 字节就取出一帧。
+        - 每次把新收到的字节追加到 _buffer，然后只要 >=64 字节就取出一帧。
           这同时解决了粘包（一次多帧）和拆包（一帧分多次到）。
         """
         try:
@@ -286,11 +276,6 @@ class ClientConnection:
                     # 对端正常关闭
                     break
 
-                # 每 30 秒清空一次本连接的 requestid 计数表。
-                # 只清计数，不影响连接、不修改任何玩家状态。
-                if self.replay.reset_if_due():
-                    log(f"{self.label()} requestid table reset (30s window)")
-
                 # 服务端空闲断开：超过 keepalive 秒没有“成功”的 request/keepalive。
                 # 注意 last_activity 只在成功处理后才更新（见 _record_and_send）。
                 if time.monotonic() - self.last_activity > self.server.keepalive:
@@ -301,60 +286,35 @@ class ClientConnection:
             log(f"{self.label()} disconnected")
 
     # ------------------------------------------------------------------
-    # 收包处理：解密 -> 解析 -> 重放防护 -> 分发
+    # 收包处理：解析 -> 分发
     # ------------------------------------------------------------------
 
     def _process_frame(self, frame: bytes) -> None:
-        """处理恰好 256 字节的一帧。
+        """处理恰好 64 字节的一帧。
 
-        顺序必须和协议文档一致：
-            解密/去填充/解析 -> timestamp -> requestid 重复 -> 业务/心跳
-        任何一步失败都“阻断”，不发送响应，也不更新 last_activity。
+        顺序：去填充/解析 -> 业务/心跳。任何一步失败都“阻断”，
+        不发送响应，也不更新 last_activity。
         """
         if self.server.debug:
             log(f"{self.label()} raw frame received: {len(frame)} bytes, "
                 f"head={frame[:12].hex()} tail={frame[-4:].hex()}")
 
-        # 1) AES-GCM 解密 + 去填充 + 严格格式解析。
-        #    decode_frame 会检查：
-        #      - 帧长 256、最后一个字节是 \n
-        #      - 解密后固定 227 字节，取第一个 \n 前的明文
-        #      - 明文尾部必须全是 \n 填充
-        #      - AES-GCM 认证标签
+        # 去填充 + 严格格式解析。decode_frame 会检查：
+        #   - 帧长 64
+        #   - 取第一个 \n 前的明文
+        #   - 明文尾部必须全是 \n 填充
         try:
-            plaintext = proto.decode_frame(frame, self.key)
+            plaintext = proto.decode_frame(frame)
             message = proto.parse_message(plaintext)
         except proto.ProtocolError as exc:
             log(f"{self.label()} dropped frame: {exc}")
             return
 
-        # 能走到这里说明：这一帧确实到了服务端，token 对、格式对。
-        # 后面的“没有请求/没有响应”就可以排除网络和加密问题。
+        # 能走到这里说明：这一帧确实到了服务端，格式也对。
         log(f"{self.label()} message received: type={message.type} "
-            f"name={message.name} power={message.power} "
-            f"requestid={message.requestid} timestamp={message.timestamp}")
+            f"name={message.name} power={message.power} tick={message.tick}")
 
-        # 2) 时间戳校验：与本机 Unix 秒绝对差 > 10 秒即非法。
-        #    非法时对该 requestid 计数 +1，然后阻断。
-        #    如果计数 >10，立即断开。
-        if not proto.timestamp_is_valid(message.timestamp):
-            count = self.replay.increment(message.requestid)
-            log(f"{self.label()} invalid timestamp for {message.requestid} "
-                f"(skew > {proto.MAX_CLOCK_SKEW_SECONDS}s), count={count}")
-            self._abort_if_needed(count)
-            return
-
-        # 3) 重复校验：同一个 requestid 已存在则计数 +1 并阻断。
-        #    注意：这里不区分 type；协议要求所有收到的报文都做重放检查。
-        #    如果 timestamp 非法和重复同时成立，上面的分支已经 return，
-        #    所以只会加一次计数（符合“每个报文最多一次计数”）。
-        if self.replay.contains(message.requestid):
-            count = self.replay.increment(message.requestid)
-            log(f"{self.label()} duplicate requestid {message.requestid}, count={count}")
-            self._abort_if_needed(count)
-            return
-
-        # 4) 按 type 分发。
+        # 按 type 分发。
         if message.type == "request":
             self.name = message.name
             self.requests += 1
@@ -367,9 +327,7 @@ class ClientConnection:
                 return
 
             if result is None:
-                # 业务主动选择“不回复”。此时不计数、不发送。
-                # 如果你希望即使不回复也计数，可在这里调用
-                # self.replay.record_success(message.requestid)。
+                # 业务主动选择“不回复”。
                 log(f"{self.label()} business returned None, no response")
                 return
 
@@ -381,9 +339,7 @@ class ClientConnection:
                     raise ValueError("response power must be 0..15")
                 if response_tick < 0:
                     raise ValueError("response tick must be >= 0")
-                # requestid 由框架回填，业务不用管。
-                response_text = proto.build_response(
-                    response_power, response_tick, message.requestid)
+                response_text = proto.build_response(response_power, response_tick)
             except (TypeError, ValueError) as exc:
                 log(f"{self.label()} invalid business result: {exc!r}; "
                     f"server will NOT send a response")
@@ -393,7 +349,6 @@ class ClientConnection:
                 f"response power={response_power} tick={response_tick}")
 
             self._record_and_send(
-                message.requestid,
                 response_text,
                 f"request name={message.name} power={message.power} "
                 f"-> response power={response_power} tick={response_tick}",
@@ -401,14 +356,11 @@ class ClientConnection:
             return
 
         if message.type == "keepalive":
-            # 心跳不经过业务。协议规定：
-            #   收到 keepalive -> 重放防护 -> 计数 -> 回 keepaliveok。
+            # 心跳不经过业务：收到 keepalive -> 回 keepaliveok。
             self.name = message.name
             self.keepalives += 1
-            response_text = proto.build_keepaliveok(message.requestid)
             self._record_and_send(
-                message.requestid,
-                response_text,
+                proto.build_keepaliveok(),
                 f"keepalive name={message.name}",
             )
             return
@@ -417,20 +369,15 @@ class ClientConnection:
         # 收到 response / keepaliveok 属于方向错误，直接阻断。
         log(f"{self.label()} ignored unexpected message type {message.type}")
 
-    def _record_and_send(self, request_id: str, response_text: str, what: str) -> None:
+    def _record_and_send(self, response_text: str, what: str) -> None:
         """业务/心跳成功后的统一收尾。
 
-        顺序很重要（需求规定）：
-            先完成 requestid 计数 -> 再发送响应。
         如果发送失败，按连接断开处理（send_frame 内部 close）。
         """
-        count = self.replay.record_success(request_id)
-        self._abort_if_needed(count)
-
         try:
-            frame = proto.encode_frame(response_text, self.key)
+            frame = proto.encode_frame(response_text)
         except proto.ProtocolError as exc:
-            # 明文超过 227 字节：按协议阻断，不发送。
+            # 明文超过 64 字节：按协议阻断，不发送。
             log(f"{self.label()} response blocked: {exc}")
             return
 
@@ -439,14 +386,7 @@ class ClientConnection:
 
         # 只有成功发送后才更新空闲计时。
         self.last_activity = time.monotonic()
-        log(f"{self.label()} response sent: {what} requestid={request_id}")
-
-    def _abort_if_needed(self, count: int) -> None:
-        """计数 >10 立即断开（需求 6.6）。"""
-        if count > proto.REPLAY_COUNT_LIMIT:
-            log(f"{self.label()} requestid count {count} > "
-                f"{proto.REPLAY_COUNT_LIMIT}, closing")
-            self.close()
+        log(f"{self.label()} response sent: {what}")
 
     # ------------------------------------------------------------------
     # ★★★ 默认业务实现（推荐在 business_server.py 里写业务）★★★
@@ -455,22 +395,19 @@ class ClientConnection:
     def handle_request(self, message: proto.Message) -> Optional[tuple[int, int]]:
         """处理一条 request，返回 response 的 (power, tick)。
 
-        参数 message 是已解析、已通过时间戳/重复校验的 request：
+        参数 message 是已解析的 request：
             message.type       == "request"
             message.name       == 方块配置的 name
             message.power      == 请求里的红石强度 0..15
-            message.requestid  == 本次请求 id（框架会自动回填到 response）
-            message.timestamp  == 客户端 Unix 秒
 
         返回值：
             (response_power, response_tick)
             response_power : 0..15，客户端输出端输出的红石强度
             response_tick  : 保持多少个游戏刻（不是时间戳！）
-            返回 None      : 本次不回复（不计数、不发送）
+            返回 None      : 本次不回复（不发送）
 
         不要在这个方法里：
-            - 自己加密/补齐/拼 type=response；
-            - 自己回填 requestid；
+            - 自己补齐/拼 type=response；
             - 直接 socket.sendall()。
         这些都由 _record_and_send / send_frame 完成。
 
@@ -536,8 +473,7 @@ class ClientConnection:
         # ==================================================================
         # 主动下发（不属于 request 的响应）：
         #   可以在任何线程中调用 self.push_response(power, tick)，
-        #   它会新生成 requestid/timestamp 并发送一条服务端主动 response。
-        #   注意：主动下发不会增加本连接的“接收”计数表（那是接收侧的事）。
+        #   它会发送一条服务端主动 response。
         #
         #   如果是定时/外部事件，推荐用：
         #       self.server.push(power, tick, name="lamp")
@@ -549,7 +485,7 @@ class ClientConnection:
     # ------------------------------------------------------------------
 
     def send_frame(self, frame: bytes) -> bool:
-        """发送恰好 256 字节的一帧。
+        """发送恰好 64 字节的一帧。
 
         多个线程可能同时调用（响应 + 主动下发），因此用 _send_lock 串行化。
         split_responses 仅用于测试“接收端拆包”，生产不需要。
@@ -559,9 +495,9 @@ class ClientConnection:
                 if self._stop.is_set():
                     return False
                 if self.server.split_responses:
-                    self.sock.sendall(frame[:100])
+                    self.sock.sendall(frame[:32])
                     time.sleep(0.005)
-                    self.sock.sendall(frame[100:])
+                    self.sock.sendall(frame[32:])
                 else:
                     self.sock.sendall(frame)
             return True
@@ -572,21 +508,17 @@ class ClientConnection:
     def push_response(self, power: int, tick: int) -> bool:
         """服务端主动下发一条 response。
 
-        - 新生成 requestid 和当前 timestamp；
-        - 使用本连接创建时的 token 加密；
-        - 不经过 handle_request，也不增加服务端接收计数表。
-        客户端会把主动下发当作普通 response 处理（不需要有对应请求）。
+        - 不经过 handle_request；
+        - 客户端会把主动下发当作普通 response 处理（不需要有对应请求）。
         """
-        request_id = proto.new_request_id()
-        response = proto.build_response(power, tick, request_id)
+        response = proto.build_response(power, tick)
         try:
-            frame = proto.encode_frame(response, self.key)
+            frame = proto.encode_frame(response)
         except proto.ProtocolError as exc:
             log(f"{self.label()} push blocked: {exc}")
             return False
         if self.send_frame(frame):
-            log(f"{self.label()} pushed response power={power} tick={tick} "
-                f"requestid={request_id}")
+            log(f"{self.label()} pushed response power={power} tick={tick}")
             return True
         return False
 
@@ -610,7 +542,7 @@ class TcpTestServer:
     """监听端口、管理所有 ClientConnection。
 
     典型使用：
-        server = TcpTestServer(port=9000, token="change-me")
+        server = TcpTestServer(port=9000)
         server.start()
         ...
         server.stop()
@@ -621,17 +553,12 @@ class TcpTestServer:
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 9000,
-                 token: str = "change-me", keepalive: int = 90,
+                 keepalive: int = 90,
                  default_tick: int = 2, split_responses: bool = False,
                  verbose: bool = True, debug: bool = False,
                  business: Optional[BusinessHandler] = None) -> None:
         self.host = host
         self.port = port
-        self.token = token
-
-        # 所有连接共用同一个 token/key；如果你的业务需要“每个设备一个 token”，
-        # 需要把 key 改成按 name 查表（并在 handle_request 前完成选择）。
-        self.key = proto.key_from_token(token)
 
         # 服务端空闲断开阈值（秒）：超过这么久没有成功 request/keepalive 就断开。
         self.keepalive = keepalive
@@ -669,8 +596,6 @@ class TcpTestServer:
         self._socket = sock
         self.port = sock.getsockname()[1]  # port=0 时用于测试取得实际端口
         log(f"listening on {self.host}:{self.port} (pid={os.getpid()})")
-        log(f"token length={len(self.token)}, key fingerprint="
-            f"{self.key.hex()[:12]}... (token value is never written to logs)")
         self._accept_thread = threading.Thread(
             target=self._accept_loop, name="tcp-test-accept", daemon=True)
         self._accept_thread.start()
@@ -786,7 +711,6 @@ class ServerArgs:
     """命令行参数。"""
     host: str = "127.0.0.1"
     port: int = 9000
-    token: str = "change-me"
     keepalive: int = 90
     tick: int = 2
     split: bool = False
@@ -802,8 +726,6 @@ def _parse_args(argv: list[str]) -> ServerArgs:
                         help="监听地址，默认 127.0.0.1")
     parser.add_argument("--port", type=int, default=9000,
                         help="监听端口，默认 9000")
-    parser.add_argument("--token", default="change-me",
-                        help="AES-256 密钥来源 token，必须和模组 UI1 一致")
     parser.add_argument("--keepalive", type=int, default=90,
                         help="服务端空闲断开秒数，默认 90；应大于客户端 keepalivetime(默认 60)")
     parser.add_argument("--tick", type=int, default=2,
@@ -822,7 +744,7 @@ def _parse_args(argv: list[str]) -> ServerArgs:
                         help="只输出控制台，不写文件")
     parsed = parser.parse_args(argv)
     log_file = None if parsed.no_log_file else parsed.log_file
-    return ServerArgs(parsed.host, parsed.port, parsed.token, parsed.keepalive,
+    return ServerArgs(parsed.host, parsed.port, parsed.keepalive,
                       parsed.tick, parsed.split, parsed.quiet, parsed.no_console,
                       parsed.debug, log_file)
 
@@ -846,8 +768,7 @@ def _console(server: TcpTestServer) -> None:
                     print("no connections", flush=True)
                 for connection in connections:
                     print(f"  {connection.label()}  requests={connection.requests} "
-                          f"keepalives={connection.keepalives} "
-                          f"counts={connection.replay.size}", flush=True)
+                          f"keepalives={connection.keepalives}", flush=True)
                 continue
 
             if command == "push":
@@ -891,7 +812,7 @@ def serve(business: Optional[BusinessHandler] = None,
         raise SystemExit(serve(handle))
 
     business=None 时使用 ClientConnection.handle_request 的默认实现。
-    argv=None 时读取 sys.argv[1:]，因此 --port/--token 等参数照常可用。
+    argv=None 时读取 sys.argv[1:]，因此 --port 等参数照常可用。
     setup 在端口监听成功后调用一次，参数是 TcpTestServer，用来启动
     定时线程等后台任务；线程里用 server.stop_event 判断何时退出。
     """
@@ -899,21 +820,21 @@ def serve(business: Optional[BusinessHandler] = None,
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     configure_logging(args.log_file)
     log("=== TCP interface test server ===")
-    log(f"script       : {Path(__file__).resolve()}")
+    log(f"script       : {Path(sys.argv[0]).resolve()}")
     log(f"python       : {sys.version.split()[0]}")
     log(f"log file     : {args.log_file or '(console only)'}")
     log(f"debug frames : {args.debug}")
     log(f"business     : {_business_label(business)}")
 
     try:
-        server = TcpTestServer(args.host, args.port, args.token, args.keepalive,
+        server = TcpTestServer(args.host, args.port, args.keepalive,
                                args.tick, args.split, not args.quiet, args.debug,
                                business=business)
         server.start()
     except OSError as exc:
         # 最常见：端口被占用、监听地址不可用、防火墙/权限。
         log(f"FAILED TO START: {exc!r}")
-        log("check: is another tcp_test_server.py already running? wrong --host/--port?")
+        log("check: is another business_server.py already running? wrong --host/--port?")
         return 1
 
     log(f"address      : {server.host}")
@@ -956,10 +877,4 @@ def serve(business: Optional[BusinessHandler] = None,
     return 0
 
 
-def main(argv: Optional[list[str]] = None) -> int:
-    """命令行入口：直接运行本文件时使用，等同于 serve(None, argv)。"""
-    return serve(None, argv)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+# 本文件是框架库：没有 main()/__main__ 入口，统一用 tools/business_server.py 启动。

@@ -28,7 +28,6 @@ import java.util.UUID;
 public final class NetworkConfig extends SavedData {
     public static final String DEFAULT_ADDRESS = "127.0.0.1";
     public static final int DEFAULT_PORT = 9000;
-    public static final String DEFAULT_TOKEN = "change-me";
     public static final int DEFAULT_MAX_CONNECT_COUNT = 10;
     public static final int DEFAULT_KEEPALIVE_TIME = 60;
     public static final int DEFAULT_TIMEOUT = 10;
@@ -41,7 +40,6 @@ public final class NetworkConfig extends SavedData {
 
     private String address = DEFAULT_ADDRESS;
     private int port = DEFAULT_PORT;
-    private String token = DEFAULT_TOKEN;
     private int maxConnectCount = DEFAULT_MAX_CONNECT_COUNT;
     private int keepaliveTime = DEFAULT_KEEPALIVE_TIME;
     private int timeout = DEFAULT_TIMEOUT;
@@ -63,10 +61,6 @@ public final class NetworkConfig extends SavedData {
         return port;
     }
 
-    public String token() {
-        return token;
-    }
-
     public int maxConnectCount() {
         return maxConnectCount;
     }
@@ -79,11 +73,10 @@ public final class NetworkConfig extends SavedData {
         return timeout;
     }
 
-    public void setGlobal(String address, int port, String token,
+    public void setGlobal(String address, int port,
                           int maxConnectCount, int keepaliveTime, int timeout) {
         this.address = address;
         this.port = port;
-        this.token = token;
         this.maxConnectCount = maxConnectCount;
         this.keepaliveTime = keepaliveTime;
         this.timeout = timeout;
@@ -123,7 +116,6 @@ public final class NetworkConfig extends SavedData {
         NetworkConfig config = new NetworkConfig();
         config.address = sanitizeAddress(tag.getStringOr("address", DEFAULT_ADDRESS));
         config.port = sanitizePort(tag.getIntOr("port", DEFAULT_PORT));
-        config.token = sanitizeToken(tag.getStringOr("token", DEFAULT_TOKEN));
         config.maxConnectCount = clamp(tag.getIntOr("maxConnectCount", DEFAULT_MAX_CONNECT_COUNT),
                 1, 1000, DEFAULT_MAX_CONNECT_COUNT);
         config.keepaliveTime = clamp(tag.getIntOr("keepaliveTime", DEFAULT_KEEPALIVE_TIME),
@@ -157,10 +149,9 @@ public final class NetworkConfig extends SavedData {
 
     private static CompoundTag toTag(NetworkConfig config) {
         CompoundTag tag = new CompoundTag();
-        tag.putInt("version", 1);
+        tag.putInt("version", 2);
         tag.putString("address", config.address);
         tag.putInt("port", config.port);
-        tag.putString("token", config.token);
         tag.putInt("maxConnectCount", config.maxConnectCount);
         tag.putInt("keepaliveTime", config.keepaliveTime);
         tag.putInt("timeout", config.timeout);
@@ -197,13 +188,6 @@ public final class NetworkConfig extends SavedData {
         }
         String trimmed = value.trim();
         return trimmed.length() > 255 ? trimmed.substring(0, 255) : trimmed;
-    }
-
-    private static String sanitizeToken(String value) {
-        if (value == null || value.isEmpty()) {
-            return DEFAULT_TOKEN;
-        }
-        return value.length() > 256 ? value.substring(0, 256) : value;
     }
 
     private static int sanitizePort(int value) {

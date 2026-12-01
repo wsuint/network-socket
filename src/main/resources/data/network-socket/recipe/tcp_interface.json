@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "redstone",
+  "key": {
+    "C": "minecraft:cobblestone",
+    "R": "minecraft:redstone",
+    "O": "minecraft:observer",
+    "G": "minecraft:gold_ingot",
+    "P": "minecraft:ender_pearl",
+    "K": "minecraft:comparator"
+  },
+  "pattern": [
+    "CCC",
+    "ROG",
+    "CPK"
+  ],
+  "result": {
+    "id": "network-socket:tcp_interface",
+    "count": 1
+  }
+}

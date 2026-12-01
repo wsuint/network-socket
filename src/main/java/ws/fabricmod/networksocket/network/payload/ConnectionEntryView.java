@@ -6,7 +6,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 /**
- * One row of UI2. Kept free of the token: table updates are broadcast to every player.
+ * One row of UI2. Table updates are broadcast to every authorized player.
  */
 public record ConnectionEntryView(String name, int status) {
     public static final StreamCodec<RegistryFriendlyByteBuf, ConnectionEntryView> STREAM_CODEC =

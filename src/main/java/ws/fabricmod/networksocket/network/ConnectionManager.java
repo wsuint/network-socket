@@ -262,7 +262,7 @@ public final class ConnectionManager {
         }
 
         ConnectionSettings settings = new ConnectionSettings(
-                config.address(), config.port(), config.token(),
+                config.address(), config.port(),
                 config.keepaliveTime(), config.timeout());
         TcpConnection connection = new TcpConnection(entry.name(), settings, new ListenerImpl());
         connections.put(entry.name(), connection);
@@ -336,7 +336,6 @@ public final class ConnectionManager {
             broadcastTable();
             String key = switch (reason) {
                 case HEARTBEAT_TIMEOUT -> "message.network-socket.heartbeat_timeout";
-                case REPLAY_ABUSE -> "message.network-socket.replay_abort";
                 case SEND_FAILED, IO_ERROR -> "message.network-socket.connection_lost";
                 case CONNECT_FAILED -> "message.network-socket.connect_failed";
             };
@@ -504,7 +503,7 @@ public final class ConnectionManager {
             return;
         }
         ConfigDataS2C payload = new ConfigDataS2C(
-                config.address(), config.port(), config.token(),
+                config.address(), config.port(),
                 config.maxConnectCount(), config.keepaliveTime(), config.timeout(),
                 collectRows());
         ServerPlayNetworking.send(player, payload);
@@ -515,10 +514,8 @@ public final class ConnectionManager {
             return;
         }
         String address = payload.address() == null ? "" : payload.address().trim();
-        String token = payload.token() == null ? "" : payload.token();
         if (address.isEmpty() || address.length() > 255
                 || payload.port() < 1 || payload.port() > 65535
-                || token.isEmpty() || token.length() > 256
                 || payload.maxConnectCount() < 1 || payload.maxConnectCount() > 1000
                 || payload.keepaliveTime() < 1 || payload.keepaliveTime() > 86400
                 || payload.timeout() < 1 || payload.timeout() > 3600) {
@@ -526,7 +523,7 @@ public final class ConnectionManager {
             return;
         }
 
-        config.setGlobal(address, payload.port(), token,
+        config.setGlobal(address, payload.port(),
                 payload.maxConnectCount(), payload.keepaliveTime(), payload.timeout());
         save();
         broadcastTable();

@@ -8,9 +8,13 @@ import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.level.block.state.BlockState;
 import ws.fabricmod.networksocket.NetworkSocket;
 import ws.fabricmod.networksocket.block.TcpInterfaceBlock;
@@ -29,7 +33,7 @@ import java.util.function.Predicate;
 /**
  * Runtime smoke test (client gametest only; not loaded during normal play).
  *
- * <p>Requires a reference server on 127.0.0.1:19001 with token "gametest-token".</p>
+ * <p>Requires a reference server on 127.0.0.1:19001.</p>
  */
 public class TcpInterfaceClientGameTest implements FabricClientGameTest {
     private static final BlockPos POS = new BlockPos(0, 80, 0);
@@ -49,6 +53,29 @@ public class TcpInterfaceClientGameTest implements FabricClientGameTest {
                     server.overworld().getBlockState(POS).is(NetworkSocket.TCP_INTERFACE_BLOCK));
             if (!Boolean.TRUE.equals(placed)) {
                 throw new AssertionError("TCP interface block was not placed");
+            }
+
+            Boolean recipeLoaded = singleplayer.getServer().computeOnServer(server ->
+                    server.getRecipeManager()
+                            .byKey(ResourceKey.create(Registries.RECIPE, NetworkSocket.id("tcp_interface")))
+                            .isPresent());
+            if (!Boolean.TRUE.equals(recipeLoaded)) {
+                throw new AssertionError("TCP interface crafting recipe was not loaded");
+            }
+
+            Boolean inRedstoneTab = singleplayer.getServer().computeOnServer(server -> {
+                CreativeModeTab tab = BuiltInRegistries.CREATIVE_MODE_TAB
+                        .getValue(NetworkSocket.REDSTONE_BLOCKS_TAB_KEY);
+                if (tab == null) {
+                    return false;
+                }
+                tab.buildContents(new CreativeModeTab.ItemDisplayParameters(
+                        server.getWorldData().enabledFeatures(), true, server.registryAccess()));
+                return tab.getDisplayItems().stream()
+                        .anyMatch(stack -> stack.getItem() == NetworkSocket.TCP_INTERFACE_ITEM);
+            });
+            if (!Boolean.TRUE.equals(inRedstoneTab)) {
+                throw new AssertionError("TCP interface is missing from the Redstone Blocks tab");
             }
 
             // Look at the block so the blockstate/model is loaded and rendered at least once.
@@ -98,7 +125,7 @@ public class TcpInterfaceClientGameTest implements FabricClientGameTest {
 
             // Save UI1 through the payload; the server replies with config data and the UI opens.
             context.runOnClient(client -> ClientPlayNetworking.send(
-                    new SaveConfigC2S("127.0.0.1", 19001, "gametest-token", 1, 60, 10)));
+                    new SaveConfigC2S("127.0.0.1", 19001, 1, 60, 10)));
             context.waitForScreen(NetworkConfigScreen.class);
             context.takeScreenshot("tcp-interface-network-config");
 

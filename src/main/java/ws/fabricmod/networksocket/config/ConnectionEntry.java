@@ -6,8 +6,7 @@ import java.util.UUID;
  * One name/status record in the per-map connection table.
  *
  * <p>The owner is the player who last enabled the connection; it is used to deliver the
- * "notify player" messages required for connection failures, heartbeat timeouts and
- * replay-triggered disconnects.</p>
+ * "notify player" messages required for connection failures and heartbeat timeouts.</p>
  */
 public final class ConnectionEntry {
     private final String name;

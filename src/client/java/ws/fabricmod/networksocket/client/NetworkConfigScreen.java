@@ -43,7 +43,6 @@ public class NetworkConfigScreen extends Screen {
 
     private String addressText;
     private String portText;
-    private String tokenText;
     private String maxText;
     private String keepaliveText;
     private String timeoutText;
@@ -52,7 +51,6 @@ public class NetworkConfigScreen extends Screen {
 
     private EditBox addressBox;
     private EditBox portBox;
-    private EditBox tokenBox;
     private EditBox maxBox;
     private EditBox keepaliveBox;
     private EditBox timeoutBox;
@@ -61,7 +59,6 @@ public class NetworkConfigScreen extends Screen {
         super(Component.translatable("screen.network-socket.config"));
         this.addressText = data.address();
         this.portText = Integer.toString(data.port());
-        this.tokenText = data.token();
         this.maxText = Integer.toString(data.maxConnectCount());
         this.keepaliveText = Integer.toString(data.keepaliveTime());
         this.timeoutText = Integer.toString(data.timeout());
@@ -121,10 +118,9 @@ public class NetworkConfigScreen extends Screen {
         int fieldWidth = panelWidth() - 125;
         addressBox = textField(fieldX, y + 48, fieldWidth, addressText, 255);
         portBox = textField(fieldX, y + 70, fieldWidth, portText, 5);
-        tokenBox = textField(fieldX, y + 92, fieldWidth, tokenText, 256);
-        maxBox = textField(fieldX, y + 114, fieldWidth, maxText, 5);
-        keepaliveBox = textField(fieldX, y + 136, fieldWidth, keepaliveText, 6);
-        timeoutBox = textField(fieldX, y + 158, fieldWidth, timeoutText, 5);
+        maxBox = textField(fieldX, y + 92, fieldWidth, maxText, 5);
+        keepaliveBox = textField(fieldX, y + 114, fieldWidth, keepaliveText, 6);
+        timeoutBox = textField(fieldX, y + 136, fieldWidth, timeoutText, 5);
 
         addRenderableWidget(Button.builder(Component.translatable("screen.network-socket.save"), button -> save())
                 .bounds(x + 10, y + panelHeight() - 24, 110, 20).build());
@@ -180,7 +176,6 @@ public class NetworkConfigScreen extends Screen {
         if (addressBox != null) {
             addressText = addressBox.getValue();
             portText = portBox.getValue();
-            tokenText = tokenBox.getValue();
             maxText = maxBox.getValue();
             keepaliveText = keepaliveBox.getValue();
             timeoutText = timeoutBox.getValue();
@@ -206,7 +201,7 @@ public class NetworkConfigScreen extends Screen {
             return;
         }
         localError = null;
-        ClientPlayNetworking.send(new SaveConfigC2S(addressText.trim(), port, tokenText,
+        ClientPlayNetworking.send(new SaveConfigC2S(addressText.trim(), port,
                 max, keepalive, timeout));
     }
 
@@ -225,7 +220,6 @@ public class NetworkConfigScreen extends Screen {
     public void applyConfigData(ConfigDataS2C data) {
         this.addressText = data.address();
         this.portText = Integer.toString(data.port());
-        this.tokenText = data.token();
         this.maxText = Integer.toString(data.maxConnectCount());
         this.keepaliveText = Integer.toString(data.keepaliveTime());
         this.timeoutText = Integer.toString(data.timeout());
@@ -235,7 +229,6 @@ public class NetworkConfigScreen extends Screen {
             if (addressBox != null) {
                 addressBox.setValue(addressText);
                 portBox.setValue(portText);
-                tokenBox.setValue(tokenText);
                 maxBox.setValue(maxText);
                 keepaliveBox.setValue(keepaliveText);
                 timeoutBox.setValue(timeoutText);
@@ -287,7 +280,6 @@ public class NetworkConfigScreen extends Screen {
             String[] labels = {
                     "screen.network-socket.address",
                     "screen.network-socket.port",
-                    "screen.network-socket.token",
                     "screen.network-socket.max_connect",
                     "screen.network-socket.keepalive",
                     "screen.network-socket.timeout"
@@ -297,10 +289,10 @@ public class NetworkConfigScreen extends Screen {
                         x + 10, y + 53 + i * 22, TEXT_LABEL);
             }
             if (localError != null) {
-                extractor.text(this.font, localError, x + 10, y + 181, TEXT_ERROR);
+                extractor.text(this.font, localError, x + 10, y + 159, TEXT_ERROR);
             } else {
                 extractor.text(this.font, Component.translatable("screen.network-socket.notice1"),
-                        x + 10, y + 181, TEXT_MUTED);
+                        x + 10, y + 159, TEXT_MUTED);
             }
         } else {
             int statusX = panelWidth() >= 380 ? 150 : 115;
