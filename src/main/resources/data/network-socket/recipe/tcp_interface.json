@@ -4,15 +4,14 @@
   "key": {
     "C": "minecraft:cobblestone",
     "R": "minecraft:redstone",
-    "O": "minecraft:observer",
     "G": "minecraft:gold_ingot",
-    "P": "minecraft:ender_pearl",
-    "K": "minecraft:comparator"
+    "Q": "minecraft:quartz",
+    "P": "minecraft:ender_pearl"
   },
   "pattern": [
     "CCC",
-    "ROG",
-    "CPK"
+    "RGQ",
+    "CCP"
   ],
   "result": {
     "id": "network-socket:tcp_interface",
